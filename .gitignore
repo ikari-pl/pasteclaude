@@ -1,0 +1,6 @@
+# Compiled binary (built with `go build -o pasteclaude .`)
+/pasteclaude
+
+# Go test/coverage artifacts
+*.test
+*.out
