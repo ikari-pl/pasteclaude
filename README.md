@@ -80,6 +80,10 @@ pasteclaude --rich                                                # → rich tex
 
 - **Unicode box-drawing tables** — single, rounded, heavy, and double styles.
 - **ASCII grid tables** — `+---+---+` output from `psql`, `mysql`, etc.
+- **Tab-separated rows** — a copy from a spreadsheet, Slack, or any rendered
+  rich-text table. Two or more consecutive lines with the same tab count are
+  treated as a table (first line is the header); anything else — prose or code
+  that merely contains tabs — passes through untouched.
 - **Mixed documents** — only the table blocks are converted; surrounding prose,
   code, and multiple tables are preserved in place.
 - **Existing Markdown tables** — passed through untouched (not double-converted).
@@ -106,6 +110,13 @@ pasteclaude --rich           # reads clipboard, writes rich HTML back to it
 - To the **clipboard**, it sets the `public.html` flavor (plus a Markdown
   plain-text fallback for plain targets).
 - To **stdout or a file**, it writes the HTML source (`pasteclaude --rich --stdout`).
+
+The clipboard HTML flavor carries **only the table(s)**: Slack's paste handler
+rejects HTML that mixes a `<table>` with other block content (a header line
+above the table would make the paste fail outright). Text around the table is
+not lost — it stays in the plain-text fallback flavor, in Markdown output, and
+in HTML written to stdout/a file. pasteclaude prints a note when it omits text
+from the rich flavor.
 
 Bold, italic, and inline code inside cells are carried through to
 `<strong>`/`<em>`/`<code>`, and numeric columns keep their right alignment.
@@ -146,7 +157,7 @@ Source layout:
 | File | Responsibility |
 | :--- | :--- |
 | `main.go` | CLI flags, smart I/O routing |
-| `convert.go` | box / ASCII-grid → Markdown |
+| `convert.go` | box / ASCII-grid / TSV → Markdown |
 | `render.go` | Markdown → box-drawing (`--to-box`) |
 | `html.go` | Markdown → HTML for the rich-text clipboard (`--rich`) |
 | `rtf.go` | RTF → Markdown text (bold/italic/code recovery) |

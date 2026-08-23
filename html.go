@@ -15,16 +15,50 @@ import (
 // per-column alignment), inline emphasis (**bold**, *italic*, `code`), and
 // prose paragraphs. It is not a general CommonMark engine.
 func MarkdownToHTML(md string) string {
+	var out []string
+	for _, b := range htmlBlocks(md) {
+		out = append(out, b.html)
+	}
+	return "<meta charset=\"utf-8\">" + strings.Join(out, "\n")
+}
+
+// MarkdownToTableHTML renders only the tables, dropping surrounding prose.
+// Slack's paste handler rejects HTML that mixes a <table> with other block
+// content, so the clipboard flavor carries the bare table(s). The second
+// return reports whether any prose was dropped. Input with no tables falls
+// back to the full rendering (an empty flavor would make paste a no-op).
+func MarkdownToTableHTML(md string) (string, bool) {
+	blocks := htmlBlocks(md)
+	var all, tables []string
+	for _, b := range blocks {
+		all = append(all, b.html)
+		if b.table {
+			tables = append(tables, b.html)
+		}
+	}
+	if len(tables) == 0 || len(tables) == len(all) {
+		return "<meta charset=\"utf-8\">" + strings.Join(all, "\n"), false
+	}
+	return "<meta charset=\"utf-8\">" + strings.Join(tables, "\n"), true
+}
+
+// htmlBlock is one rendered block element: a <table> or a <p> of prose.
+type htmlBlock struct {
+	html  string
+	table bool
+}
+
+func htmlBlocks(md string) []htmlBlock {
 	md = strings.ReplaceAll(md, "\r\n", "\n")
 	lines := strings.Split(md, "\n")
 
-	var out []string
+	var out []htmlBlock
 	var para []string
 	flushPara := func() {
 		if len(para) == 0 {
 			return
 		}
-		out = append(out, "<p>"+strings.Join(mapInline(para), "<br>")+"</p>")
+		out = append(out, htmlBlock{html: "<p>" + strings.Join(mapInline(para), "<br>") + "</p>"})
 		para = para[:0]
 	}
 
@@ -38,16 +72,14 @@ func MarkdownToHTML(md string) string {
 		if isPipeRow(line) && i+1 < len(lines) && isAlignmentRowLine(lines[i+1]) {
 			flushPara()
 			tbl, consumed := renderHTMLTable(lines[i:])
-			out = append(out, tbl)
+			out = append(out, htmlBlock{html: tbl, table: true})
 			i += consumed - 1
 			continue
 		}
 		para = append(para, line)
 	}
 	flushPara()
-
-	body := strings.Join(out, "\n")
-	return "<meta charset=\"utf-8\">" + body
+	return out
 }
 
 func mapInline(lines []string) []string {

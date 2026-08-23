@@ -31,11 +31,13 @@ type rtfRun struct {
 
 // rtfState is the formatting in effect, copied on '{' and restored on '}'.
 type rtfState struct {
-	bold   bool
-	italic bool
-	color  int
-	uc     int  // unicode replacement-skip count (\ucN)
-	emit   bool // false inside header/destination groups we don't render
+	bold    bool
+	italic  bool
+	color   int
+	uc      int  // unicode replacement-skip count (\ucN)
+	emit    bool // false inside header/destination groups we don't render
+	field   bool // inside a {\field …} group (a hyperlink)
+	fldinst bool // inside the field's {\*\fldinst …} instruction
 }
 
 // RTFToMarkdownText converts an RTF document (such as iTerm's "Copy with
@@ -75,8 +77,17 @@ func parseRTFRuns(rtf string) []rtfRun {
 		runs = append(runs, rtfRun{text: buf.String(), bold: cur.bold, italic: cur.italic, color: cur.color})
 		buf.Reset()
 	}
+	var urlBuf strings.Builder
+	fieldStart := 0
 	put := func(s string) {
-		if cur.emit && s != "" {
+		if s == "" {
+			return
+		}
+		if cur.fldinst {
+			urlBuf.WriteString(s)
+			return
+		}
+		if cur.emit {
 			buf.WriteString(s)
 		}
 	}
@@ -90,9 +101,14 @@ func parseRTFRuns(rtf string) []rtfRun {
 			stack = append(stack, cur)
 		case '}':
 			flush()
+			wasField := cur.field
 			if n := len(stack); n > 0 {
 				cur = stack[n-1]
 				stack = stack[:n-1]
+			}
+			if wasField && !cur.field {
+				runs = closeField(runs, fieldStart, urlBuf.String())
+				urlBuf.Reset()
 			}
 		case '\\':
 			if i+1 >= len(rs) {
@@ -105,10 +121,10 @@ func parseRTFRuns(rtf string) []rtfRun {
 				case '\\', '{', '}':
 					put(string(next))
 					i++
-				case '\'': // \'hh hex byte
+				case '\'': // \'hh hex byte (cp1252)
 					if i+3 < len(rs) {
 						b := hexVal(rs[i+2])<<4 | hexVal(rs[i+3])
-						put(string(rune(b)))
+						put(string(cp1252Rune(b)))
 						i += 3
 					} else {
 						i++
@@ -164,6 +180,10 @@ func parseRTFRuns(rtf string) []rtfRun {
 				continue
 			}
 
+			if word == "field" && !cur.field {
+				cur.field = true
+				fieldStart = len(runs)
+			}
 			if word == "u" && hasNum {
 				appendUnicode(put, num)
 				// Skip the next cur.uc replacement characters/runes.
@@ -190,6 +210,47 @@ func parseRTFRuns(rtf string) []rtfRun {
 	return runs
 }
 
+// closeField rewrites the runs emitted inside a {\field …} group into a single
+// Markdown link, pairing the visible \fldrslt text with the URL captured from
+// the \fldinst instruction ("HYPERLINK \"url\""). Without a usable URL the
+// visible runs are kept as-is.
+func closeField(runs []rtfRun, start int, inst string) []rtfRun {
+	if start > len(runs) {
+		return runs
+	}
+	url := ""
+	if a := strings.IndexByte(inst, '"'); a >= 0 {
+		if b := strings.IndexByte(inst[a+1:], '"'); b >= 0 {
+			url = inst[a+1 : a+1+b]
+		}
+	}
+	var text strings.Builder
+	for _, r := range runs[start:] {
+		text.WriteString(r.text)
+	}
+	label := strings.TrimSpace(text.String())
+	if url == "" || label == "" {
+		return runs
+	}
+	return append(runs[:start], rtfRun{text: "[" + label + "](" + url + ")"})
+}
+
+// cp1252Rune maps a \'hh byte to its Unicode code point. RTF hex escapes are
+// in the document's ANSI code page (cp1252 here); bytes 0x80–0x9F are printable
+// there (em dash, curly quotes, …) but C1 controls in Unicode.
+func cp1252Rune(b int) rune {
+	if b < 0x80 || b > 0x9F {
+		return rune(b) // ASCII and 0xA0–0xFF match Latin-1
+	}
+	table := [32]rune{
+		'€', 0x81, '‚', 'ƒ', '„', '…', '†', '‡',
+		'ˆ', '‰', 'Š', '‹', 'Œ', 0x8D, 'Ž', 0x8F,
+		0x90, '‘', '’', '“', '”', '•', '–', '—',
+		'˜', '™', 'š', '›', 'œ', 0x9D, 'ž', 'Ÿ',
+	}
+	return table[b-0x80]
+}
+
 func applyControlWord(st *rtfState, word string, num int, hasNum bool) {
 	switch word {
 	case "b":
@@ -202,6 +263,8 @@ func applyControlWord(st *rtfState, word string, num int, hasNum bool) {
 		if hasNum {
 			st.uc = num
 		}
+	case "fldinst":
+		st.fldinst = true
 	case "plain":
 		st.bold = false
 		st.italic = false

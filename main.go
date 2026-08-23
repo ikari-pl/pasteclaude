@@ -14,9 +14,10 @@ var version = "1.0.0"
 const usage = `pasteclaude — convert terminal box-drawing tables to Markdown (and back)
 
 Claude and many CLIs print tables with Unicode box-drawing characters
-(┌──┬──┐ … │ … │). pasteclaude turns those — and ASCII +--+--+ grid tables —
-into clean GitHub-flavored Markdown you can paste anywhere. With --to-box it
-goes the other way, rendering a Markdown table as a pretty box table.
+(┌──┬──┐ … │ … │). pasteclaude turns those — plus ASCII +--+--+ grid tables
+and tab-separated rows (a copy from a spreadsheet or rendered table) — into
+clean GitHub-flavored Markdown you can paste anywhere. With --to-box it goes
+the other way, rendering a Markdown table as a pretty box table.
 
 USAGE:
   pasteclaude [flags]
@@ -204,20 +205,28 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // flavor (with a Markdown plain-text fallback); to stdout/a file it writes the
 // HTML source.
 func writeRich(dst ioTarget, path, markdown string, stdout, stderr io.Writer) error {
-	html := MarkdownToHTML(markdown)
 	switch dst {
 	case targetFile:
-		return os.WriteFile(path, []byte(html+"\n"), 0o644)
+		return os.WriteFile(path, []byte(MarkdownToHTML(markdown)+"\n"), 0o644)
 	case targetClipboard:
+		// Slack rejects HTML pastes that mix a table with other block content,
+		// so the HTML flavor carries only the table(s); surrounding text stays
+		// in the plain-text fallback below.
+		html, textDropped := MarkdownToTableHTML(markdown)
 		// The plain-text fallback is tab-separated values, NOT Markdown — so a
 		// target that ignores the rich flavors never shows raw "| … |" syntax.
 		if err := writeClipboardHTML(html, MarkdownToText(markdown)); err != nil {
 			return fmt.Errorf("rich clipboard copy failed: %w", err)
 		}
-		fmt.Fprintln(stderr, "✓ converted and copied as rich text (paste into Slack)")
+		if textDropped {
+			fmt.Fprintln(stderr, "✓ converted and copied as rich text (paste into Slack)")
+			fmt.Fprintln(stderr, "  note: text around the table is omitted from the rich flavor (Slack can't paste table+text together); plain-text targets still get it")
+		} else {
+			fmt.Fprintln(stderr, "✓ converted and copied as rich text (paste into Slack)")
+		}
 		return nil
 	default:
-		fmt.Fprintln(stdout, html)
+		fmt.Fprintln(stdout, MarkdownToHTML(markdown))
 		return nil
 	}
 }

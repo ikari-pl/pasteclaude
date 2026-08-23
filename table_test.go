@@ -188,6 +188,49 @@ func TestRTFUnicodeAndTable(t *testing.T) {
 	}
 }
 
+func TestRTFCP1252HighBytes(t *testing.T) {
+	// \'hh hex escapes are cp1252 bytes: 0x97 is an em dash, 0x93/0x94 are
+	// curly quotes. Emitting the raw byte value yields invisible C1 controls.
+	rtf := `{\rtf1\ansi\ansicpg1252 nothing \'97 it\'92s \'93quoted\'94}`
+	got := RTFToMarkdownText(rtf)
+	if !strings.Contains(got, "nothing — it’s “quoted”") {
+		t.Errorf("cp1252 high bytes not mapped: %q", got)
+	}
+	if strings.ContainsRune(got, '') {
+		t.Errorf("raw C1 control char leaked: %q", got)
+	}
+}
+
+func TestRTFHyperlinkField(t *testing.T) {
+	// Cocoa RTF embeds links as {\field{\*\fldinst{HYPERLINK "url"}}{\fldrslt text}}.
+	// The field instruction must not leak; the result becomes a Markdown link.
+	rtf := `{\rtf1\ansi see {\field{\*\fldinst{HYPERLINK "https://example.com/pull/1"}}{\fldrslt \cf4 #119290}} now}`
+	got := RTFToMarkdownText(rtf)
+	if strings.Contains(got, "HYPERLINK") {
+		t.Fatalf("field instruction leaked into output: %q", got)
+	}
+	if !strings.Contains(got, "[#119290](https://example.com/pull/1)") {
+		t.Errorf("markdown link not produced: %q", got)
+	}
+}
+
+func TestWrappedCellMergeJoinsStyledSpans(t *testing.T) {
+	// A styled cell wrapped across two terminal lines arrives as two separate
+	// spans ("**browser**" + "**lifecycle**"); merging must bridge the markers.
+	got := mergeRow([]string{"**browser**"}, []string{"**lifecycle**"})
+	if got[0] != "**browser lifecycle**" {
+		t.Errorf("bold spans not bridged: %q", got[0])
+	}
+	got = mergeRow([]string{"`select`"}, []string{"`writer`"})
+	if got[0] != "`select writer`" {
+		t.Errorf("code spans not bridged: %q", got[0])
+	}
+	got = mergeRow([]string{"plain"}, []string{"**bold**"})
+	if got[0] != "plain **bold**" {
+		t.Errorf("mixed spans wrongly bridged: %q", got[0])
+	}
+}
+
 func TestRTFBoldDoesNotWrapSeparators(t *testing.T) {
 	// A terminal applies bold to a whole row including its │ separators. The
 	// markers must land inside each cell, never around the borders.
@@ -218,6 +261,83 @@ func TestMarkdownToHTMLTable(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("HTML missing %q in:\n%s", want, got)
 		}
+	}
+}
+
+func TestTSVToMarkdown(t *testing.T) {
+	src := strings.Join([]string{
+		"Some intro text",
+		"Name\tCount",
+		"Ann\t273",
+		"Bob\t9",
+		"trailing prose",
+	}, "\n")
+	got := Convert(src, DefaultOptions())
+	want := strings.Join([]string{
+		"Some intro text",
+		"| Name | Count |",
+		"| :--- | ---: |",
+		"| Ann | 273 |",
+		"| Bob | 9 |",
+		"trailing prose",
+	}, "\n")
+	if got != want {
+		t.Errorf("TSV conversion:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestTSVPassthroughWhenNotTabular(t *testing.T) {
+	cases := []string{
+		"just one\tline with a tab",                    // single line: not a table
+		"a\tb\nc\td\te",                                // inconsistent tab counts
+		"code:\n\tindented line\n\tanother\twith more", // inconsistent again
+		// Tab-indented code has a consistent tab count, but a leading tab is
+		// indentation, not a column separator — an empty first cell every time.
+		"func main() {\n\tx := 1\n\ty := 2\n}",
+		"\tone\ttwo\n\tthree\tfour",
+	}
+	for _, src := range cases {
+		if got := Convert(src, DefaultOptions()); got != src {
+			t.Errorf("expected passthrough for %q, got %q", src, got)
+		}
+	}
+}
+
+func TestMarkdownToTableHTML(t *testing.T) {
+	table := strings.Join([]string{
+		"| Name | Count |",
+		"| :--- | ---: |",
+		"| Ann | 273 |",
+	}, "\n")
+
+	// Prose around the table is dropped — Slack rejects mixed pastes.
+	got, dropped := MarkdownToTableHTML("A header line\n\n" + table + "\n\nA footer line")
+	if !dropped {
+		t.Error("expected dropped=true for prose+table input")
+	}
+	if strings.Contains(got, "<p>") || strings.Contains(got, "header") {
+		t.Errorf("table-only HTML still contains prose:\n%s", got)
+	}
+	if !strings.Contains(got, "<table>") {
+		t.Errorf("table-only HTML missing the table:\n%s", got)
+	}
+
+	// A bare table passes through unchanged.
+	got, dropped = MarkdownToTableHTML(table)
+	if dropped {
+		t.Error("expected dropped=false for table-only input")
+	}
+	if got != MarkdownToHTML(table) {
+		t.Errorf("table-only input diverged from MarkdownToHTML:\n%s", got)
+	}
+
+	// No table at all: fall back to the full rendering, never an empty flavor.
+	got, dropped = MarkdownToTableHTML("just some text")
+	if dropped {
+		t.Error("expected dropped=false for prose-only input")
+	}
+	if !strings.Contains(got, "<p>just some text</p>") {
+		t.Errorf("prose-only input lost its content:\n%s", got)
 	}
 }
 

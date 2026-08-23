@@ -85,6 +85,7 @@ func Convert(input string, opts Options) string {
 
 	var out []string
 	var block []string
+	var tsv []string
 
 	flush := func() {
 		if len(block) == 0 {
@@ -97,18 +98,36 @@ func Convert(input string, opts Options) string {
 		}
 		block = block[:0]
 	}
+	flushTSV := func() {
+		if len(tsv) == 0 {
+			return
+		}
+		if md, ok := tsvBlockToMarkdown(tsv, opts); ok {
+			out = append(out, md)
+		} else if opts.Passthrough {
+			out = append(out, tsv...)
+		}
+		tsv = tsv[:0]
+	}
 
 	for _, ln := range lines {
-		if isTableishLine(ln) {
+		switch {
+		case isTableishLine(ln):
+			flushTSV()
 			block = append(block, ln)
-			continue
-		}
-		flush()
-		if opts.Passthrough {
-			out = append(out, ln)
+		case strings.Contains(ln, "\t") && strings.TrimSpace(ln) != "":
+			flush()
+			tsv = append(tsv, ln)
+		default:
+			flush()
+			flushTSV()
+			if opts.Passthrough {
+				out = append(out, ln)
+			}
 		}
 	}
 	flush()
+	flushTSV()
 
 	result := strings.Join(out, "\n")
 	if !opts.Passthrough {
@@ -169,7 +188,12 @@ func tableBlockToMarkdown(block []string, opts Options) (string, bool) {
 		return "", false
 	}
 
-	rows := assembleRows(block, opts)
+	return rowsToMarkdown(assembleRows(block, opts), opts)
+}
+
+// rowsToMarkdown renders logical rows (header first) as a Markdown table,
+// padding short rows to the widest.
+func rowsToMarkdown(rows [][]string, opts Options) (string, bool) {
 	if len(rows) == 0 {
 		return "", false
 	}
@@ -199,6 +223,38 @@ func tableBlockToMarkdown(block []string, opts Options) (string, bool) {
 		writeMarkdownRow(&sb, r)
 	}
 	return sb.String(), true
+}
+
+// tsvBlockToMarkdown converts a run of tab-separated lines (a paste from a
+// spreadsheet, Slack, or a rendered rich-text table) into a Markdown table,
+// treating the first line as the header. To avoid mangling prose or code that
+// merely contains tabs, it requires at least two lines and the same tab count
+// on every line; otherwise the block passes through untouched.
+func tsvBlockToMarkdown(block []string, opts Options) (string, bool) {
+	if len(block) < 2 {
+		return "", false
+	}
+	tabs := strings.Count(block[0], "\t")
+	if tabs == 0 {
+		return "", false
+	}
+	rows := make([][]string, 0, len(block))
+	for _, ln := range block {
+		if strings.Count(ln, "\t") != tabs {
+			return "", false
+		}
+		// A leading tab is indentation (tab-indented code), not an empty first
+		// column — no spreadsheet copy starts every row with a blank cell.
+		if strings.HasPrefix(ln, "\t") {
+			return "", false
+		}
+		cells := strings.Split(ln, "\t")
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+		}
+		rows = append(rows, cells)
+	}
+	return rowsToMarkdown(rows, opts)
 }
 
 // blockHasBorders reports whether a block contains real table borders: any
@@ -343,10 +399,22 @@ func mergeRow(row, cont []string) []string {
 		if row[i] == "" {
 			row[i] = c
 		} else {
-			row[i] += " " + c
+			row[i] = joinStyled(row[i], c)
 		}
 	}
 	return row
+}
+
+// joinStyled joins two wrapped-cell fragments with a space, bridging a style
+// span split across the wrap: "**browser**" + "**lifecycle**" is one bold
+// phrase, so the inner markers dissolve into "**browser lifecycle**".
+func joinStyled(a, b string) string {
+	for _, m := range []string{"***", "**", "*", "`"} {
+		if strings.HasSuffix(a, m) && strings.HasPrefix(b, m) {
+			return a[:len(a)-len(m)] + " " + b[len(m):]
+		}
+	}
+	return a + " " + b
 }
 
 func writeMarkdownRow(sb *strings.Builder, cells []string) {

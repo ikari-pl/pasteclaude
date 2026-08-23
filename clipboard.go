@@ -61,17 +61,30 @@ func readClipboardStyled(styles bool) (string, error) {
 		return readClipboard()
 	}
 	if runtime.GOOS == "darwin" {
-		cmd := exec.Command("pbpaste", "-Prefer", "rtf")
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if err := cmd.Run(); err == nil {
-			if s := out.String(); looksLikeRTF(s) {
-				return RTFToMarkdownText(s), nil
-			}
+		if s := darwinReadRTF(); looksLikeRTF(s) {
+			return RTFToMarkdownText(s), nil
 		}
 	}
 	// No rich flavor available — use plain text (already carries box tables).
 	return readClipboard()
+}
+
+// darwinReadRTF returns the pasteboard's public.rtf flavor, or "" when absent.
+//
+// It reads NSPasteboard directly via JXA rather than `pbpaste -Prefer rtf`:
+// on recent macOS pbpaste returns the plain-text flavor even when public.rtf
+// is on the pasteboard, silently dropping the styles.
+func darwinReadRTF() string {
+	script := `ObjC.import("AppKit");
+var d = $.NSPasteboard.generalPasteboard.dataForType("public.rtf");
+if (d && !d.isNil()) $.NSFileHandle.fileHandleWithStandardOutput.writeData(d);`
+	cmd := exec.Command("osascript", "-l", "JavaScript", "-e", script)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return ""
+	}
+	return out.String()
 }
 
 // osaSetRich populates the macOS clipboard with every rich flavor a browser
