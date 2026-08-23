@@ -180,12 +180,13 @@ func MarkdownToText(md string) string {
 // stripInlineMarkdown removes the inline emphasis markers, leaving plain text.
 func stripInlineMarkdown(s string) string {
 	s = strings.ReplaceAll(s, `\|`, "|")
+	s = strings.ReplaceAll(s, `\_`, sentinelUnderscore)
 	s = reCode.ReplaceAllString(s, "$1")
 	s = reBoldItalic.ReplaceAllString(s, "$1")
 	s = reBold.ReplaceAllString(s, "$1")
 	s = reItalic.ReplaceAllString(s, "$1")
 	s = reItalicU.ReplaceAllString(s, "$1")
-	return s
+	return strings.ReplaceAll(s, sentinelUnderscore, "_")
 }
 
 var (
@@ -200,8 +201,11 @@ var (
 // else. Code spans are extracted first so their contents are never reinterpreted
 // as emphasis.
 func inlineMarkdownToHTML(s string) string {
-	// Unescape the pipes Convert escaped inside cells.
+	// Unescape the pipes Convert escaped inside cells. Escaped underscores are
+	// parked behind a sentinel so the emphasis passes below cannot read them as
+	// delimiters; they come back as literal '_' at the end.
 	s = strings.ReplaceAll(s, `\|`, "|")
+	s = strings.ReplaceAll(s, `\_`, sentinelUnderscore)
 
 	// Protect code spans with placeholders before escaping/emphasis.
 	var codes []string
@@ -222,8 +226,12 @@ func inlineMarkdownToHTML(s string) string {
 		token := fmt.Sprintf("\x00CODE%d\x00", i)
 		s = strings.Replace(s, token, "<code>"+escapeHTML(c)+"</code>", 1)
 	}
-	return s
+	return strings.ReplaceAll(s, sentinelUnderscore, "_")
 }
+
+// sentinelUnderscore stands in for an escaped underscore while the emphasis
+// passes run, so "\_" can never be mistaken for a delimiter.
+const sentinelUnderscore = "\x00US\x00"
 
 func escapeHTML(s string) string {
 	s = strings.ReplaceAll(s, "&", "&amp;")

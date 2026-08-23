@@ -201,6 +201,18 @@ func TestRTFCP1252HighBytes(t *testing.T) {
 	}
 }
 
+func TestRTFHyphenControlSymbols(t *testing.T) {
+	// \_ is a nonbreaking hyphen and must render; \- is an optional (soft)
+	// hyphen and must not, being invisible unless the line wraps there.
+	got := RTFToMarkdownText(`{\rtf1\ansi tax\_year and soft\-break}`)
+	if !strings.Contains(got, "tax-year") {
+		t.Errorf("nonbreaking hyphen dropped: %q", got)
+	}
+	if !strings.Contains(got, "softbreak") {
+		t.Errorf("optional hyphen should be invisible: %q", got)
+	}
+}
+
 func TestRTFHyperlinkField(t *testing.T) {
 	// Cocoa RTF embeds links as {\field{\*\fldinst{HYPERLINK "url"}}{\fldrslt text}}.
 	// The field instruction must not leak; the result becomes a Markdown link.
@@ -300,6 +312,74 @@ func TestTSVPassthroughWhenNotTabular(t *testing.T) {
 		if got := Convert(src, DefaultOptions()); got != src {
 			t.Errorf("expected passthrough for %q, got %q", src, got)
 		}
+	}
+}
+
+func TestToBoxUnescapesCells(t *testing.T) {
+	// --to-box consumes the Markdown Convert produces, so it must undo the
+	// escapes: an escaped pipe is cell content, not a column boundary.
+	md := strings.Join([]string{
+		"| field | note |",
+		"| :--- | :--- |",
+		`| \_\_init\_\_ | a x\|y b |`,
+	}, "\n")
+	got := ToBox(md, "rounded", DefaultOptions())
+	if strings.Contains(got, `\_`) || strings.Contains(got, `\|`) {
+		t.Errorf("escapes leaked into box output:\n%s", got)
+	}
+	if !strings.Contains(got, "__init__") {
+		t.Errorf("underscores lost:\n%s", got)
+	}
+	if !strings.Contains(got, "x|y") {
+		t.Errorf("escaped pipe not restored as content:\n%s", got)
+	}
+	// Three header cells wide, not four: the escaped pipe must not split a cell.
+	for _, line := range strings.Split(got, "\n") {
+		if strings.Count(line, "│") > 3 {
+			t.Errorf("escaped pipe split a cell:\n%s", got)
+			break
+		}
+	}
+}
+
+func TestCellUnderscoreEscaping(t *testing.T) {
+	// A literal underscore in cell text must not become an emphasis delimiter.
+	// Intraword underscores are inert in GFM and stay bare, keeping identifiers
+	// readable in the source; code spans and link targets are never touched.
+	for _, c := range []struct{ in, want string }{
+		{"__init__", `\_\_init\_\_`},
+		{"_private_", `\_private\_`},
+		{"snake_case_name", "snake_case_name"},
+		{"tax_year and create_listing", "tax_year and create_listing"},
+		{"`snake_case`", "`snake_case`"},
+		{"[#1](https://x.test/a_b_c)", "[#1](https://x.test/a_b_c)"},
+		{"a|b", `a\|b`},
+	} {
+		if got := escapeCell(c.in); got != c.want {
+			t.Errorf("escapeCell(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestEscapedUnderscoreRendersLiterally(t *testing.T) {
+	// The escapes Convert writes must not leak into the rich-text output, and
+	// must not be reinterpreted as emphasis on the way there.
+	md := "| field |\n| :--- |\n| " + `\_\_init\_\_` + " |"
+
+	html := MarkdownToHTML(md)
+	if strings.Contains(html, `\_`) {
+		t.Errorf("backslash leaked into HTML: %s", html)
+	}
+	if strings.Contains(html, "<em>") {
+		t.Errorf("escaped underscore became emphasis: %s", html)
+	}
+	if !strings.Contains(html, "__init__") {
+		t.Errorf("underscores lost in HTML: %s", html)
+	}
+
+	txt := MarkdownToText(md)
+	if !strings.Contains(txt, "__init__") || strings.Contains(txt, `\_`) {
+		t.Errorf("plain-text flavor wrong: %q", txt)
 	}
 }
 

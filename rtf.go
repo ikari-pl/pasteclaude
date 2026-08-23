@@ -132,8 +132,11 @@ func parseRTFRuns(rtf string) []rtfRun {
 				case '~':
 					put(" ")
 					i++
-				case '-', '_', '*':
-					i++ // optional hyphen / nonbreaking hyphen / ignorable marker
+				case '_':
+					put("-") // nonbreaking hyphen: a visible character
+					i++
+				case '-', '*':
+					i++ // optional (soft) hyphen / ignorable destination marker
 				case '\n', '\r':
 					put("\n")
 					i++

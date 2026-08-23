@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Alignment of a Markdown column.
@@ -281,7 +282,17 @@ func blockHasBorders(block []string) bool {
 func splitRow(s string, seps map[rune]bool) []string {
 	var cells []string
 	var cur strings.Builder
-	for _, r := range s {
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		// A backslash-escaped separator is cell content, not a boundary. The
+		// backslash is kept; callers that render the cell strip it.
+		if r == '\\' && i+1 < len(rs) && seps[rs[i+1]] {
+			cur.WriteRune(r)
+			cur.WriteRune(rs[i+1])
+			i++
+			continue
+		}
 		if seps[r] {
 			cells = append(cells, strings.TrimSpace(cur.String()))
 			cur.Reset()
@@ -420,11 +431,91 @@ func joinStyled(a, b string) string {
 func writeMarkdownRow(sb *strings.Builder, cells []string) {
 	sb.WriteByte('|')
 	for _, c := range cells {
-		// Escape pipes inside cell content so the Markdown stays valid.
 		sb.WriteByte(' ')
-		sb.WriteString(strings.ReplaceAll(c, "|", "\\|"))
+		sb.WriteString(escapeCell(c))
 		sb.WriteString(" |")
 	}
+}
+
+// escapeCell makes cell text safe as Markdown table content.
+//
+// Pipes would end the cell, so they are always escaped. Underscores are
+// escaped where they could act as an emphasis delimiter: we never emit '_' as
+// a marker ourselves (bold/italic use '*'), so every '_' here is literal text
+// and "__init__" would otherwise render bold. An underscore between two
+// alphanumerics is inert in GFM, so identifiers like snake_case stay bare and
+// readable. Code spans and link targets are copied verbatim — a backslash
+// inside backticks would display, and one inside a URL would break the link.
+func escapeCell(s string) string {
+	rs := []rune(s)
+	var sb strings.Builder
+	inCode := false
+	urlDepth := 0
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '|':
+			// Cells are split on '|' before inline parsing, so escape it even
+			// inside a code span.
+			sb.WriteString(`\|`)
+		case urlDepth > 0:
+			switch r {
+			case '(':
+				urlDepth++
+			case ')':
+				urlDepth--
+			}
+			sb.WriteRune(r)
+		case r == '`':
+			inCode = !inCode
+			sb.WriteRune(r)
+		case !inCode && r == ']' && i+1 < len(rs) && rs[i+1] == '(':
+			sb.WriteString("](")
+			urlDepth = 1
+			i++
+		case !inCode && r == '_' && !intrawordAt(rs, i):
+			sb.WriteString(`\_`)
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+// unescapeCell reverses escapeCell: a backslash before ASCII punctuation was
+// added to protect Markdown syntax and is not part of the text.
+func unescapeCell(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	rs := []rune(s)
+	var sb strings.Builder
+	for i := 0; i < len(rs); i++ {
+		if rs[i] == '\\' && i+1 < len(rs) && isASCIIPunct(rs[i+1]) {
+			sb.WriteRune(rs[i+1])
+			i++
+			continue
+		}
+		sb.WriteRune(rs[i])
+	}
+	return sb.String()
+}
+
+func isASCIIPunct(r rune) bool {
+	return r < 128 && strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", r)
+}
+
+// intrawordAt reports whether the rune at i sits between two alphanumerics,
+// where GFM gives an underscore no emphasis meaning.
+func intrawordAt(rs []rune, i int) bool {
+	if i == 0 || i+1 >= len(rs) {
+		return false
+	}
+	return isAlnum(rs[i-1]) && isAlnum(rs[i+1])
+}
+
+func isAlnum(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func writeSeparatorRow(sb *strings.Builder, aligns []Alignment) {

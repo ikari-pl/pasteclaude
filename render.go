@@ -101,6 +101,11 @@ func renderBlock(block []string, bs boxStyle) (string, bool) {
 		if isRuleOrEmptyRow(t) { // visually empty / border-only row
 			continue
 		}
+		// The input may be Markdown this tool produced, where cell text carries
+		// Markdown escapes; a box table shows the literal characters.
+		for i := range cells {
+			cells[i] = unescapeCell(cells[i])
+		}
 		rows = append(rows, cells)
 	}
 	if len(rows) == 0 {
